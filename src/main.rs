@@ -4,9 +4,11 @@ mod theme;
 
 const THEME_APP: &str = "Network Watch";
 
+mod history;
 mod monitor;
 mod native;
 mod route;
+mod udp;
 mod ui;
 mod visuals;
 

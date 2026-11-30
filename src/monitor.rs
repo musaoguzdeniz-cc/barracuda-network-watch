@@ -105,11 +105,15 @@ pub struct Process {
 pub struct Snapshot {
     pub connections: Vec<Connection>,
     pub table_errors: Vec<String>,
+    pub history: crate::history::Summary,
+    pub udp: Vec<(SocketAddr, u32, Arc<Process>)>,
+    pub udp_errors: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct Monitor {
     transfers: HashMap<Key, Transfer>,
+    history: crate::history::History,
 }
 
 impl Monitor {
@@ -164,6 +168,32 @@ impl Monitor {
         snapshot
             .connections
             .sort_unstable_by(|a, b| a.process.name.cmp(&b.process.name).then(a.key.cmp(&b.key)));
+        snapshot.history = self
+            .history
+            .update(now, &snapshot.connections, &self.transfers);
+        for family in [AF_INET, AF_INET6] {
+            let endpoints = udp_endpoints(family);
+            match endpoints {
+                Ok(endpoints) => {
+                    snapshot
+                        .udp
+                        .extend(endpoints.into_iter().map(|(endpoint, pid)| {
+                            let process = names
+                                .entry(pid)
+                                .or_insert_with(|| Arc::new(process_info(pid)))
+                                .clone();
+                            (endpoint, pid, process)
+                        }))
+                }
+                Err(code) => snapshot.udp_errors.push(format!(
+                    "{} ({code})",
+                    if family == AF_INET { "IPv4" } else { "IPv6" }
+                )),
+            }
+        }
+        snapshot
+            .udp
+            .sort_unstable_by(|a, b| a.2.name.cmp(&b.2.name).then(a.0.cmp(&b.0)));
         snapshot
     }
 }
@@ -176,19 +206,23 @@ enum Row {
 fn rows(family: u16) -> Result<Vec<Row>, u32> {
     if family == AF_INET {
         // These Windows table rows are C structs made of u32 values.
-        unsafe { table(family) }.map(|rows| rows.into_iter().map(Row::V4).collect())
+        unsafe { table(family, false) }.map(|rows| rows.into_iter().map(Row::V4).collect())
     } else {
         // IPv6 rows have the same alignment and also contain byte arrays.
-        unsafe { table(family) }.map(|rows| rows.into_iter().map(Row::V6).collect())
+        unsafe { table(family, false) }.map(|rows| rows.into_iter().map(Row::V6).collect())
     }
 }
 
 /// The caller supplies the owner-PID row type matching the address family.
-unsafe fn table<T: Copy>(family: u16) -> Result<Vec<T>, u32> {
+unsafe fn table<T: Copy>(family: u16, udp: bool) -> Result<Vec<T>, u32> {
     assert!(align_of::<T>() <= align_of::<u32>());
     let mut size = 0;
     let read = |ptr, size| unsafe {
-        GetExtendedTcpTable(ptr, size, 0, u32::from(family), TCP_TABLE_OWNER_PID_ALL, 0)
+        if udp {
+            GetExtendedUdpTable(ptr, size, 0, u32::from(family), UDP_TABLE_OWNER_PID, 0)
+        } else {
+            GetExtendedTcpTable(ptr, size, 0, u32::from(family), TCP_TABLE_OWNER_PID_ALL, 0)
+        }
     };
     let mut status = read(null_mut(), &mut size);
     for _ in 0..4 {
@@ -211,6 +245,41 @@ unsafe fn table<T: Copy>(family: u16) -> Result<Vec<T>, u32> {
         Ok(Vec::new())
     } else {
         Err(status)
+    }
+}
+
+fn udp_endpoints(family: u16) -> Result<Vec<(SocketAddr, u32)>, u32> {
+    if family == AF_INET {
+        let rows: Vec<MIB_UDPROW_OWNER_PID> = unsafe { table(family, true)? };
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    SocketAddr::from((
+                        Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()),
+                        port(row.dwLocalPort),
+                    )),
+                    row.dwOwningPid,
+                )
+            })
+            .collect())
+    } else {
+        let rows: Vec<MIB_UDP6ROW_OWNER_PID> = unsafe { table(family, true)? };
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    SocketAddrV6::new(
+                        Ipv6Addr::from(row.ucLocalAddr),
+                        port(row.dwLocalPort),
+                        0,
+                        u32::from_be(row.dwLocalScopeId),
+                    )
+                    .into(),
+                    row.dwOwningPid,
+                )
+            })
+            .collect())
     }
 }
 
@@ -357,7 +426,7 @@ estats!(
     SetPerTcp6ConnectionEStats
 );
 
-fn process_info(pid: u32) -> Process {
+pub(crate) fn process_info(pid: u32) -> Process {
     let unknown = || Process {
         name: format!("PID {pid}"),
         image: None,
@@ -490,4 +559,11 @@ mod tests {
             eprintln!("{ip}: TCP table and live byte counters verified");
         }
     }
+}
+#[test]
+fn udp_table_lists_current_process_endpoints() {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let local = socket.local_addr().unwrap();
+    let endpoints = udp_endpoints(AF_INET).unwrap();
+    assert!(endpoints.contains(&(local, std::process::id())));
 }

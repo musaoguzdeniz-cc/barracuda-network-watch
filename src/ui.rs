@@ -2,11 +2,12 @@ use crate::monitor::{self, Connection, Key, Monitor, Snapshot};
 use crate::native::{self, Icons};
 use crate::route::{self, Event, Finish, Hop};
 use crate::visuals::*;
-use crate::{THEME_APP, theme};
+use crate::{THEME_APP, theme, udp};
 use eframe::egui::{
     self, Align, Align2, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, pos2, vec2,
 };
+use serde_json::Value;
 use std::net::{IpAddr, SocketAddr};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -28,6 +29,10 @@ pub struct Watch {
     intel: Option<Intel>,
     icons: Icons,
     trace_sequence: u64,
+    history_open: bool,
+    udp_open: bool,
+    udp_capture: Option<udp::Capture>,
+    udp_error: Option<u32>,
 }
 
 struct Trace {
@@ -79,6 +84,10 @@ impl Watch {
             intel: None,
             icons: Icons::new(cc.egui_ctx.clone()),
             trace_sequence: 0,
+            history_open: false,
+            udp_open: false,
+            udp_capture: None,
+            udp_error: None,
         }
     }
 
@@ -135,6 +144,14 @@ impl Watch {
             "Canlı bağlantılar",
             "Uygulamaların TCP bağlantıları ve anlık veri trafiği",
         );
+        ui.horizontal(|ui| {
+            if ui.button("TCP oturum geçmişi").clicked() {
+                self.history_open = true;
+            }
+            if ui.button("UDP uçları ve trafik").clicked() {
+                self.udp_open = true;
+            }
+        });
         ui.add_space(10.0);
         let search = ui.add_sized(
             [ui.available_width(), 38.0],
@@ -421,7 +438,12 @@ impl Watch {
                         ui.ctx().copy_text(report.clone());
                     }
                     egui::ScrollArea::both().show(ui, |ui| {
-                        ui.add(egui::TextEdit::multiline(&mut report.as_str()).code_editor());
+                        if let Ok(value) = serde_json::from_str::<Value>(report) {
+                            intel_evidence(ui, &value);
+                        }
+                        ui.collapsing("Tam JSON", |ui| {
+                            ui.add(egui::TextEdit::multiline(&mut report.as_str()).code_editor());
+                        });
                     });
                 }
                 Some(Err(message)) => {
@@ -438,6 +460,121 @@ impl Watch {
             });
         if !open {
             self.intel = None;
+        }
+    }
+
+    fn history_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.history_open;
+        egui::Window::new("TCP oturum geçmişi · son 15 dakika")
+            .open(&mut open)
+            .default_size([830.0, 540.0])
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.label("Uygulama başına ölçülen aktarım ve gözlenen uzak IP’ler");
+                if self.snapshot.history.limited {
+                    ui.weak("Geçmiş sınırına ulaşıldı. En eski kapanan bağlantılar çıkarıldı.");
+                }
+                for app in &self.snapshot.history.apps {
+                    let transfer = if app.measured == 0 {
+                        "Ölçüm yok".into()
+                    } else {
+                        format!("↓ {} · ↑ {}", bytes(app.totals.down), bytes(app.totals.up))
+                    };
+                    egui::CollapsingHeader::new(format!(
+                        "{} · {transfer} · {}/{} ölçüldü",
+                        app.name, app.measured, app.count
+                    ))
+                    .id_salt(&app.identity)
+                    .show(ui, |ui| {
+                        for ip in &app.remotes {
+                            ui.label(ip.to_string());
+                        }
+                    });
+                }
+                ui.separator();
+                ui.strong(format!(
+                    "Kapanan bağlantılar · {}",
+                    self.snapshot.history.closed.len()
+                ));
+                if self.snapshot.history.closed.is_empty() {
+                    ui.weak("Bu aralıkta kapanan bağlantı yok.");
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("closed-tcp")
+                    .max_height(240.0)
+                    .show_rows(ui, 18.0, self.snapshot.history.closed.len(), |ui, range| {
+                        for i in range {
+                            let row = &self.snapshot.history.closed[i];
+                            let transfer = if row.measured {
+                                format!("↓ {} · ↑ {}", bytes(row.totals.down), bytes(row.totals.up))
+                            } else {
+                                "Ölçüm yok".into()
+                            };
+                            ui.label(format!(
+                                "{} · {} → {} · {transfer} · son gözlem {} sn önce",
+                                row.name,
+                                row.key.local,
+                                row.key.remote,
+                                row.last_seen.elapsed().as_secs()
+                            ));
+                        }
+                    });
+            });
+        self.history_open = open;
+    }
+
+    fn udp_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.udp_open;
+        egui::Window::new("UDP uçları ve trafik").open(&mut open)
+            .default_size([870.0, 580.0]).vscroll(true).show(ctx, |ui| {
+                ui.strong(format!("Yerel UDP uçları · {}", self.snapshot.udp.len()));
+                if !self.snapshot.udp_errors.is_empty() {
+                    ui.weak(format!("Bazı uçlar okunamadı · {}", self.snapshot.udp_errors.join(", ")));
+                }
+                egui::ScrollArea::vertical().id_salt("udp-endpoints").max_height(155.0)
+                    .show_rows(ui, 18.0, self.snapshot.udp.len(), |ui, range| {
+                        for index in range {
+                            let (endpoint, pid, process) = &self.snapshot.udp[index];
+                            ui.label(format!("{} · PID {pid} · {endpoint}", process.name));
+                        }
+                    });
+                ui.separator();
+                if self.udp_capture.is_none() {
+                    ui.label("Uzak uç ve bayt sayımı için Windows ETW ölçümünü başlat.");
+                    if ui.button("UDP ölçümünü başlat").clicked() {
+                        self.udp_error = None;
+                        match udp::Capture::start() {
+                            Ok(capture) => self.udp_capture = Some(capture),
+                            Err(code) => self.udp_error = Some(code),
+                        }
+                    }
+                } else if ui.button("UDP ölçümünü durdur").clicked() {
+                    self.udp_capture = None;
+                }
+                if let Some(code) = self.udp_error {
+                    let action = if code == ERROR_ACCESS_DENIED { " · Yönetici olarak çalıştır." } else { "" };
+                    ui.colored_label(theme::colors(ctx).warning, format!("Ölçüm başlatılamadı · Windows hata kodu {code}{action}"));
+                }
+                if let Some(capture) = &mut self.udp_capture {
+                    capture.refresh();
+                    if let Some(code) = capture.status { ui.weak(format!("ETW ölçümü sonlandı · Windows kodu {code}")); }
+                    else { ui.weak("Ölçüm sürüyor · Son 15 dakikada etkin uçlar, ölçüm başlangıcından beri görülen baytlar"); }
+                    capture.flows(|flows, limited, lost| {
+                        if limited || lost > 0 { ui.weak(format!("Ölçüm eksik olabilir · kayıp ETW olayı {lost} · uç sınırı {}", if limited { "aşıldı" } else { "aşılmadı" })); }
+                        if flows.is_empty() { ui.weak("Henüz UDP paketi gözlenmedi."); }
+                        egui::ScrollArea::vertical().id_salt("udp-flows").max_height(285.0).show_rows(ui, 18.0, flows.len(), |ui, range| {
+                            for i in range {
+                                let row = &flows[i];
+                                ui.label(format!("{} · PID {} · {} ↔ {} · ↓ {} · ↑ {}",
+                                    row.process.name, row.key.pid, row.key.local, row.key.remote, bytes(row.bytes.down), bytes(row.bytes.up)));
+                            }
+                        });
+                    });
+                }
+            });
+        self.udp_open = open;
+        if !open {
+            self.udp_capture = None;
         }
     }
 }
@@ -522,6 +659,77 @@ impl eframe::App for Watch {
                 });
             });
         self.intel_window(ui);
+        if self.history_open {
+            self.history_window(ui.ctx());
+        }
+        if self.udp_open {
+            self.udp_window(ui.ctx());
+        }
+    }
+}
+
+fn bytes(count: u64) -> String {
+    if count < 1024 {
+        format!("{count} B")
+    } else if count < 1_048_576 {
+        format!("{:.1} KiB", count as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", count as f64 / 1_048_576.0)
+    }
+}
+
+fn intel_evidence(ui: &mut Ui, report: &Value) {
+    let risk = &report["risk"];
+    if risk["provider_count"].as_u64().unwrap_or(0) > 0 {
+        ui.strong(format!("Risk · {}/100", risk["score"]));
+    } else {
+        ui.strong("Risk · sağlayıcı kanıtı yok");
+    }
+    if let Some(time) = report["generated_at"].as_str() {
+        ui.weak(format!("Rapor · {time}"));
+    }
+    for name in [
+        "abuseipdb",
+        "virustotal",
+        "shodan",
+        "greynoise",
+        "rdap",
+        "network",
+        "geolocation",
+    ] {
+        let result = report["providers"].get(name).unwrap_or(&report[name]);
+        if result.is_null() {
+            continue;
+        }
+        let status = match result["status"].as_str() {
+            Some("ok") => "Yanıt alındı",
+            Some("error") => "Yanıt alınamadı",
+            Some("rate_limited" | "quota_wait") => "Kota sınırı",
+            Some("not_configured") => "Anahtar yok",
+            Some("disabled") => "Kapalı",
+            Some("skipped") => "Atlandı",
+            _ => "—",
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(name);
+            ui.label(status);
+            if let Some(items) = risk["evidence"].as_array()
+                && let Some(item) = items.iter().find(|item| item["provider"] == name)
+            {
+                if let Some(value) = item["contribution"].as_f64() {
+                    ui.label(format!("Katkı {value:.2}/100"));
+                }
+                if let Some(value) = item["impact"].as_f64() {
+                    ui.label(format!("Puan etkisi {value:+.2}"));
+                }
+            }
+            if let Some(time) = result["queried_at"].as_str() {
+                ui.weak(time);
+            }
+            if let Some(error) = result["error"].as_str() {
+                ui.weak(error);
+            }
+        });
     }
 }
 

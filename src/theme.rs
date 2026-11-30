@@ -13,6 +13,10 @@ pub enum Theme {
     RoyalBlue,
     Bubblegum,
     AquaJade,
+    ForestGreen,
+    DeepPurple,
+    Ivory,
+    HighContrast,
 }
 
 // These color roles are shared by the independently built Barracuda desktop apps.
@@ -38,11 +42,15 @@ pub struct Colors {
 }
 
 impl Theme {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 8] = [
         Self::Obsidian,
         Self::RoyalBlue,
         Self::Bubblegum,
         Self::AquaJade,
+        Self::ForestGreen,
+        Self::DeepPurple,
+        Self::Ivory,
+        Self::HighContrast,
     ];
 
     fn name(self) -> &'static str {
@@ -51,6 +59,10 @@ impl Theme {
             Self::RoyalBlue => "Royal Blue",
             Self::Bubblegum => "Bubblegum",
             Self::AquaJade => "Aqua Jade",
+            Self::ForestGreen => "Forest Green",
+            Self::DeepPurple => "Deep Purple",
+            Self::Ivory => "Ivory",
+            Self::HighContrast => "High Contrast",
         }
     }
 
@@ -60,6 +72,10 @@ impl Theme {
             Self::RoyalBlue => "royal-blue",
             Self::Bubblegum => "bubblegum",
             Self::AquaJade => "aqua-jade",
+            Self::ForestGreen => "forest-green",
+            Self::DeepPurple => "deep-purple",
+            Self::Ivory => "ivory",
+            Self::HighContrast => "high-contrast",
         }
     }
 
@@ -69,10 +85,14 @@ impl Theme {
             Self::RoyalBlue => (0x21232E, 0x105BFF, 0xFE8500, 0xF1F4FA, 0xFFFFFF),
             Self::Bubblegum => (0xF0F0F0, 0x105BFF, 0xFFC1CC, 0x202538, 0xFFFFFF),
             Self::AquaJade => (0x171F44, 0x74FFED, 0xFE81D1, 0xEAF0FF, 0x171F44),
+            Self::ForestGreen => (0x11231D, 0x72D69D, 0xF2C879, 0xE9F5EE, 0x102219),
+            Self::DeepPurple => (0x21172E, 0xC7A3FF, 0xFFB18D, 0xF5EBFF, 0x251638),
+            Self::Ivory => (0xFAF4E6, 0x805019, 0x296461, 0x34271C, 0xFFFFFF),
+            Self::HighContrast => (0x000000, 0xFFDF00, 0x77E5FF, 0xFFFFFF, 0x000000),
         };
         let [background, accent, secondary, text, on_accent] =
             [background, accent, secondary, text, on_accent].map(rgb);
-        let light = self == Self::Bubblegum;
+        let light = matches!(self, Self::Bubblegum | Self::Ivory);
         let surface = if light {
             Color32::WHITE
         } else {

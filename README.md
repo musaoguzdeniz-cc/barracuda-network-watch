@@ -13,7 +13,10 @@ Windows 10/11 x64 için Rust ile yazılmış masaüstü ağ izleyicisi.
 3. **Rotayı ölç** düğmesi seçilen uzak IP'ye ayrı IPv4 veya IPv6 ICMP denemeleri gönderir. Yanıtlar geldikçe hop IP'si ve bilgisayardan gidiş-dönüş süresi gösterilir. **Ölçümü durdur** ile işlemi kesebilirsin.
 4. **IP’yi incele** seçeneği için [Barracuda IP Intelligence](https://github.com/musaoguzdeniz-cc/barracuda-ip-intelligence) paketindeki `ipintel.exe` dosyasını bu EXE ile aynı klasöre koy. Araç, seçtiğin genel IP için sağlayıcı sorgularını başlatır ve JSON raporunu uygulamada gösterir.
 
-Windows TCP EStats sayaçları TCP veri yükünü ölçer ve yeniden gönderilen veriyi de sayar. Hız, ardışık sayaç değerlerinden yaklaşık saniyede bir hesaplanır. Sayaçları okunamayan satırlarda **—** gösterilir. Bir ölçüm boşluğunda eksik örnekler toplam ve grafiğe dahil edilmez. UDP ve QUIC bu sürümün kapsamı dışındadır. Bağlantı listesi, sayaçlar ve grafik bellekte işlenir.
+Windows TCP EStats sayaçları TCP veri yükünü ölçer ve yeniden gönderilen veriyi de sayar. Hız, ardışık sayaç değerlerinden yaklaşık saniyede bir hesaplanır. Sayaçları okunamayan satırlarda **—** gösterilir. Bir ölçüm boşluğunda eksik örnekler toplam ve grafiğe dahil edilmez.
+
+- **TCP oturum geçmişi** son 15 dakikadaki ölçülen aktarımı uygulamaya göre toplar, uzak IP’leri ve kapanan bağlantıları gösterir.
+- **UDP uçları ve trafik** yerel IPv4 ve IPv6 UDP uçlarını listeler. **UDP ölçümünü başlat** ile Windows ETW, gözlenen uzak uçları ve paket baytlarını ekler. Bu işlem yönetici yetkisi gerektirebilir. DNS ve QUIC gibi protokollerin trafiği UDP olarak görünür. Geçmiş ve UDP ölçümleri bellekte tutulur.
 
 Rota paneli ICMP denemelerinde görülen yolu gösterir. Uygulamanın TCP trafiği başka bir yol izleyebilir. Bir hop yanıt vermese bile sonraki hop’lar ve hedef yanıt verebilir. Rota ölçümü yalnızca düğmeye basınca başlar.
 
